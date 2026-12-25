@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="HostBotTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#16C784</item>
+        <item name="android:colorAccent">#16C784</item>
+        <item name="android:windowBackground">#0E1014</item>
+        <item name="android:statusBarColor">#0E1014</item>
+        <item name="android:navigationBarColor">#0E1014</item>
+        <item name="android:textColor">#E8EAED</item>
+    </style>
+</resources>

@@ -1,0 +1,17 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+__pycache__/
+
+# Signing key: never commit
+*.jks
+*.keystore
+keystore.properties
+
+# Build outputs and local secrets
+*.apk
+*.aab
+.env

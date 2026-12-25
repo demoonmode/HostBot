@@ -1,0 +1,685 @@
+"""
+HostBot — remote for the HostBot app.
+
+Lists the bots running in Termux on the phone and starts/stops them right from
+exteraGram and AyuGram. The plugin talks to the app only via 127.0.0.1 and only
+with the key. Language follows Telegram (Russian or English).
+
+Nothing runs in the background here: the list is fetched off the UI thread and cached,
+and "stop after silence" is a timer inside the HostBot app, so it works even when
+Telegram is closed.
+"""
+
+import re
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
+import requests
+
+from base_plugin import BasePlugin, HookResult, HookStrategy, MenuItemData, MenuItemType
+from android_utils import copy_to_clipboard, run_on_ui_thread
+from client_utils import get_last_fragment, run_on_queue
+from ui.alert import AlertDialogBuilder
+from ui.bulletin import BulletinHelper
+from ui.settings import Divider, Header, Input, Selector, Switch, Text
+
+__id__ = "hostbot"
+__name__ = "HostBot"
+__description__ = (
+    "Управляй своими Telegram-ботами на Python прямо из Telegram.\n\n"
+    "Боты работают у тебя на телефоне в Termux через приложение **HostBot**, "
+    "а плагин — пульт к нему:\n"
+    "• список твоих ботов и их статус;\n"
+    "• включить и выключить бота одним нажатием;\n"
+    "• написал своему боту — он сам включился, а после тишины выключится;\n"
+    "• лог бота прямо в Telegram.\n\n"
+    "**Как подключить:**\n"
+    "1. Установи HostBot и Termux, добавь в HostBot своего бота.\n"
+    "2. В HostBot открой Настройки → «Плагин HostBot» и скопируй ключ.\n"
+    "3. Вставь ключ в настройки этого плагина.\n\n"
+    "**Команды в чате с ботом:** `.hb` — статус, `.hb start`, `.hb stop`, `.hb restart`, `.hb log`\n\n"
+    "Поддержка: t.me/fundown?direct"
+)
+__author__ = "@FunDown"
+__version__ = "1.6.4"
+__icon__ = "FunDown/1"
+__min_version__ = "13.1.1"
+__category__ = ["tools", "integrations"]
+
+BASE = "http://127.0.0.1:47321/api"
+CMD = ".hb"
+CHANNEL_URL = "https://t.me/fundown"
+
+AUTO_STOP_MINUTES = [0, 1, 5, 15, 60]
+CACHE_TTL = 60.0        # bot list used for "start on message" is refreshed at most once a minute
+SETTINGS_TTL = 2.0      # settings screen refetches if its data is older than this
+
+_lang_cache = {"ru": None, "at": 0.0}
+
+
+def is_ru() -> bool:
+    """Russian if Telegram (or, as a fallback, the phone) is set to Russian/Belarusian/Kazakh."""
+    now = time.time()
+    if _lang_cache["ru"] is not None and now - _lang_cache["at"] < 30:
+        return _lang_cache["ru"]
+    code = ""
+    try:
+        from org.telegram.messenger import LocaleController
+        lc = LocaleController.getInstance()
+        try:
+            info = lc.getCurrentLocaleInfo()
+            code = str(info.getLangShortName() if hasattr(info, "getLangShortName") else info.shortName)
+        except Exception:
+            code = str(lc.getCurrentLocale().getLanguage())
+    except Exception:
+        pass
+    if not code:
+        try:
+            from java.util import Locale
+            code = str(Locale.getDefault().getLanguage())
+        except Exception:
+            code = "en"
+    ru = code.lower().replace("-", "_").split("_")[0] in ("ru", "be", "kk")
+    _lang_cache.update(ru=ru, at=now)
+    return ru
+
+
+def tr(ru: str, en: str) -> str:
+    return ru if is_ru() else en
+
+
+def auto_stop_items() -> List[str]:
+    return [tr("Не выключать", "Never"), tr("Через 1 минуту", "After 1 minute"), tr("Через 5 минут", "After 5 minutes"),
+            tr("Через 15 минут", "After 15 minutes"), tr("Через 1 час", "After 1 hour")]
+
+
+def toast_places() -> List[str]:
+    return [tr("Сверху", "Top"), tr("Снизу", "Bottom")]
+
+
+def clock(ms: int) -> str:
+    return time.strftime("%H:%M", time.localtime(ms / 1000))
+
+
+def when(ms: int) -> str:
+    """Day-relative time, e.g. 'today at 11:59' or 'tomorrow at 11:59'."""
+    lt = time.localtime(ms / 1000)
+    today = time.localtime()
+    days = (time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+            - time.mktime((today.tm_year, today.tm_mon, today.tm_mday, 0, 0, 0, 0, 0, -1)))
+    days = int(round(days / 86400))
+    hm = clock(ms)
+    if days == 0:
+        return tr(f"сегодня в {hm}", f"today at {hm}")
+    if days == 1:
+        return tr(f"завтра в {hm}", f"tomorrow at {hm}")
+    d = time.strftime("%d.%m", lt)
+    return tr(f"{d} в {hm}", f"{d} at {hm}")
+
+
+class HostBotError(Exception):
+    pass
+
+
+def safe(cls, **kw):
+    """Creates a settings item; drops unknown kwargs on older SDK versions."""
+    for _ in range(8):
+        try:
+            return cls(**kw)
+        except TypeError as e:
+            m = re.search(r"unexpected keyword argument '(\w+)'", str(e))
+            if not m or m.group(1) not in kw:
+                raise
+            kw.pop(m.group(1))
+    return cls(**kw)
+
+
+def uptime(since_ms: int) -> str:
+    if not since_ms:
+        return ""
+    s = max(0, int(time.time() - since_ms / 1000))
+    if s < 60:
+        return tr(f"{s} с", f"{s} s")
+    if s < 3600:
+        return tr(f"{s // 60} мин", f"{s // 60} min")
+    if s < 86400:
+        return tr(f"{s // 3600} ч {s % 3600 // 60} мин", f"{s // 3600} h {s % 3600 // 60} min")
+    return tr(f"{s // 86400} д {s % 86400 // 3600} ч", f"{s // 86400} d {s % 86400 // 3600} h")
+
+
+def status_of(b: Dict[str, Any]) -> str:
+    """Short human-readable bot status."""
+    if b.get("lost") and not b.get("running"):
+        return tr("Нет связи с Termux", "No link to Termux")
+    if b.get("starting"):
+        return tr("Запускается…", "Starting…")
+    if b.get("running"):
+        if b.get("stop_at"):
+            return tr(f"Работает · до {clock(b['stop_at'])}", f"Running · until {clock(b['stop_at'])}")
+        up = uptime(b.get("since", 0))
+        return tr("Работает", "Running") + (f" · {up}" if up else "")
+    if not b.get("script"):
+        return tr("Нет скрипта — прикрепи его в HostBot", "No script — attach it in HostBot")
+    if b.get("next_start"):
+        return tr(f"Выключен · включится {when(b['next_start'])}", f"Off · starts {when(b['next_start'])}")
+    return tr("Остановлен", "Stopped")
+
+
+def schedule_text(b: Dict[str, Any]) -> str:
+    items = b.get("schedule") or []
+    if not items:
+        return tr("нет", "none")
+    out = []
+    for it in items:
+        t, _, m = str(it).partition("/")
+        out.append(tr(f"{t} на {m} мин", f"{t} for {m} min"))
+    return ", ".join(out)
+
+
+class HostBotPlugin(BasePlugin):
+
+    # ------------------------------------------------------------ lifecycle
+
+    def on_plugin_load(self):
+        self._lock = threading.Lock()
+        self._bots_cache: Optional[List[Dict[str, Any]]] = None
+        self._cache_err: Optional[str] = None
+        self._cache_at = 0.0
+        self._cache_sig = ""
+        self._fetching = False
+        self.add_on_send_message_hook()
+        self.add_menu_item(safe(MenuItemData,
+            menu_type=MenuItemType.CHAT_ACTION_MENU,
+            text="HostBot",
+            subtext=tr("Запуск и остановка бота", "Start and stop the bot"),
+            icon="msg_bots",
+            on_click=self._on_chat_menu,
+        ))
+        self.add_menu_item(safe(MenuItemData,
+            menu_type=MenuItemType.DRAWER_MENU,
+            text="HostBot",
+            icon="msg_bots",
+            on_click=lambda ctx: self._open_list(None),
+        ))
+
+    def on_plugin_unload(self):
+        # nothing keeps running: just drop the cached data
+        self._bots_cache = None
+        self._cache_err = None
+
+    # ------------------------------------------------------------ notifications
+
+    def _toast(self, kind: str, text: str, top: Optional[bool] = None, force: bool = False):
+        """Telegram bulletin at the top (default) or bottom; nothing if the user turned them off."""
+        if not force and not self.get_setting("toasts", True):
+            return
+        if top is None:
+            top = int(self.get_setting("toast_place", 0) or 0) == 0
+
+        def ui():
+            try:
+                from org.telegram.messenger import R as R_tg
+                from org.telegram.ui.Components import BulletinFactory
+                names = {"ok": ("contact_check", "info"), "err": ("chats_infotip", "error", "info"),
+                         "info": ("info", "chats_infotip")}[kind]
+                icon = next(getattr(R_tg.raw, n) for n in names if hasattr(R_tg.raw, n))
+                fragment = get_last_fragment()
+                factory = BulletinFactory.of(fragment) if fragment else BulletinFactory.global_()
+                factory.createSimpleBulletin(icon, text).show(top)
+            except Exception:
+                {"ok": BulletinHelper.show_success, "err": BulletinHelper.show_error,
+                 "info": BulletinHelper.show_info}[kind](text)
+
+        run_on_ui_thread(ui)
+
+    # ------------------------------------------------------------ app connection
+
+    def _key(self) -> str:
+        return (self.get_setting("key", "") or "").strip()
+
+    def _api(self, method: str, path: str, timeout: float = 4.0) -> Dict[str, Any]:
+        """Blocking call to HostBot. Never call it on the UI thread."""
+        key = self._key()
+        if not key:
+            raise HostBotError(tr("Вставь ключ из HostBot в настройки плагина", "Paste the key from HostBot into the plugin settings"))
+        try:
+            r = requests.request(method, BASE + path, headers={"X-HostBot-Key": key}, timeout=timeout)
+        except requests.exceptions.RequestException:
+            raise HostBotError(tr("HostBot не отвечает. Открой приложение и включи «Плагин HostBot» в настройках",
+                                  "HostBot doesn't answer. Open the app and turn on “HostBot plugin” in its settings"))
+        try:
+            data = r.json()
+        except ValueError:
+            raise HostBotError(tr("Непонятный ответ от HostBot", "Unexpected answer from HostBot"))
+        if not data.get("ok"):
+            raise HostBotError(data.get("error") or tr("Ошибка HostBot", "HostBot error"))
+        return data
+
+    def _bots(self, timeout: float = 4.0) -> List[Dict[str, Any]]:
+        """Fetches the list (blocking) and refreshes the cache."""
+        try:
+            bots = self._api("GET", "/bots", timeout).get("bots", [])
+        except HostBotError as e:
+            self._store_cache(None, str(e))
+            raise
+        self._store_cache(bots, None)
+        return bots
+
+    def _store_cache(self, bots: Optional[List[Dict[str, Any]]], err: Optional[str]) -> bool:
+        """Saves the list; returns True if what the settings screen shows has changed."""
+        sig = repr((bots, err))
+        with self._lock:
+            changed = sig != self._cache_sig
+            self._bots_cache, self._cache_err = bots, err
+            self._cache_at, self._cache_sig = time.time(), sig
+        return changed
+
+    def _fetch_async(self, refresh_ui: bool):
+        """Refreshes the cache off the UI thread; redraws settings only if the data changed."""
+        with self._lock:
+            if self._fetching:
+                return
+            self._fetching = True
+
+        def work():
+            try:
+                try:
+                    bots = self._api("GET", "/bots", 4.0).get("bots", [])
+                    changed = self._store_cache(bots, None)
+                except HostBotError as e:
+                    changed = self._store_cache(None, str(e))
+            finally:
+                with self._lock:
+                    self._fetching = False
+            if refresh_ui and changed:
+                run_on_ui_thread(self._refresh_settings)
+
+        run_on_queue(work)
+
+    def _blocked(self, b: Dict[str, Any]) -> Optional[str]:
+        """Reason the bot can't be started from here (or None)."""
+        if not b.get("script"):
+            return tr(f"У «{b.get('name')}» нет скрипта — прикрепи .py в HostBot", f"{b.get('name')} has no script — attach a .py in HostBot")
+        return None
+
+    def _stop_after(self) -> int:
+        return AUTO_STOP_MINUTES[int(self.get_setting("auto_stop", 2) or 0) % len(AUTO_STOP_MINUTES)]
+
+    # ------------------------------------------------------------ actions
+
+    def _do(self, action: str, bot: Dict[str, Any], after=None):
+        name = bot.get("name") or bot.get("username") or tr("Бот", "Bot")
+
+        def work():
+            try:
+                res = self._api("POST", f"/{action}/{bot['id']}", timeout=8.0)
+                if action == "restart":
+                    self._toast("info", tr(f"Перезапускаю {name}…", f"Restarting {name}…"))
+                elif res.get("running"):
+                    self._toast("ok", tr(f"{name} запущен", f"{name} started"))
+                else:
+                    self._toast("info", tr(f"{name} остановлен", f"{name} stopped"))
+            except HostBotError as e:
+                self._toast("err", str(e))
+            except Exception as e:
+                try:
+                    self.log(f"HostBot action failed: {e}")
+                except Exception:
+                    pass
+                self._toast("err", tr(f"Ошибка: {e}", f"Error: {e}"))
+            try:
+                self._bots(timeout=3.0)  # keep the cache in step with what just happened
+            except HostBotError:
+                pass
+            if after:
+                run_on_ui_thread(after)
+
+        run_on_queue(work)
+
+    def _open_channel(self, view=None):
+        """Opens the FunDown channel right in Telegram."""
+        def ui():
+            try:
+                from org.telegram.messenger.browser import Browser
+                Browser.openUrl(self._activity(), CHANNEL_URL)
+                return
+            except Exception:
+                pass
+            try:
+                from android.content import Intent
+                from android.net import Uri
+                self._activity().startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CHANNEL_URL)))
+            except Exception:
+                copy_to_clipboard(CHANNEL_URL)
+
+        run_on_ui_thread(ui)
+
+    def _about_items(self) -> List[Any]:
+        return [
+            safe(Header, text=tr("О плагине", "About")),
+            safe(Text, text=tr("Канал FunDown", "FunDown channel"),
+                 subtext=tr("t.me/fundown — новости и обновления HostBot", "t.me/fundown — HostBot news and updates"),
+                 icon="msg_channel", accent=True, on_click=self._open_channel),
+            safe(Divider, text=f"HostBot {__version__} by FunDown"),
+        ]
+
+    def _refresh_settings(self):
+        self.set_setting("_refresh", int(time.time() * 1000), reload_settings=True)
+
+    def _activity(self):
+        fragment = get_last_fragment()
+        return fragment.getParentActivity() if fragment else None
+
+    def _show_bot_dialog(self, bot: Dict[str, Any]):
+        activity = self._activity()
+        if not activity:
+            return
+        running = bool(bot.get("running"))
+        d = AlertDialogBuilder(activity)
+        d.set_title(bot.get("name") or tr("Бот", "Bot"))
+        d.set_message(
+            f"@{bot.get('username')}\n\n"
+            + tr("Статус", "Status") + f": {status_of(bot)}\n"
+            + tr("Скрипт", "Script") + f": {bot.get('script') or '—'}\n"
+            + tr("Расписание", "Schedule") + f": {schedule_text(bot)}"
+        )
+        blocked = None if running else self._blocked(bot)
+        if blocked:
+            d.set_positive_button(tr("Понятно", "OK"), lambda dlg, w: dlg.dismiss())
+        else:
+            d.set_positive_button(tr("Остановить", "Stop") if running else tr("Запустить", "Start"),
+                                  lambda dlg, w: (dlg.dismiss(), self._do("stop" if running else "start", bot)))
+        d.set_neutral_button(tr("Лог", "Log"), lambda dlg, w: (dlg.dismiss(), self._show_log(bot)))
+        d.set_negative_button(tr("Закрыть", "Close"), lambda dlg, w: dlg.dismiss())
+        d.show()
+        if running:
+            d.make_button_red(AlertDialogBuilder.BUTTON_POSITIVE)
+
+    def _show_list_dialog(self, bots: List[Dict[str, Any]]):
+        activity = self._activity()
+        if not activity:
+            return
+        if not bots:
+            self._toast("info", tr("В HostBot пока нет ботов", "No bots in HostBot yet"))
+            return
+        items = [f"{b.get('name')}  —  {status_of(b)}" for b in bots]
+        running = sum(1 for b in bots if b.get("running"))
+        d = AlertDialogBuilder(activity)
+        d.set_title(tr(f"HostBot · работает {running} из {len(bots)}", f"HostBot · {running} of {len(bots)} running"))
+        d.set_items(items, lambda dlg, which: (dlg.dismiss(), self._show_bot_dialog(bots[which])))
+        d.set_negative_button(tr("Закрыть", "Close"), lambda dlg, w: dlg.dismiss())
+        d.show()
+
+    def _show_log(self, bot: Dict[str, Any]):
+        def work():
+            try:
+                text = self._api("GET", f"/log/{bot['id']}").get("log", "") or tr("Лог пуст", "Log is empty")
+            except HostBotError as e:
+                self._toast("err", str(e))
+                return
+            text = text[-3500:]
+
+            def ui():
+                activity = self._activity()
+                if not activity:
+                    return
+                d = AlertDialogBuilder(activity)
+                d.set_title(tr("Лог", "Log") + f" · {bot.get('name')}")
+                d.set_message(text)
+                d.set_positive_button(tr("Копировать", "Copy"), lambda dlg, w: (copy_to_clipboard(text), dlg.dismiss()))
+                d.set_negative_button(tr("Закрыть", "Close"), lambda dlg, w: dlg.dismiss())
+                d.show()
+
+            run_on_ui_thread(ui)
+
+        run_on_queue(work)
+
+    def _open_list(self, dialog_id: Optional[int] = None):
+        def work():
+            try:
+                bots = self._bots()
+            except HostBotError as e:
+                self._toast("err", str(e))
+                return
+            match = next((b for b in bots if dialog_id and int(b["id"]) == int(dialog_id)), None)
+            if match:
+                run_on_ui_thread(lambda: self._show_bot_dialog(match))
+            else:
+                run_on_ui_thread(lambda: self._show_list_dialog(bots))
+
+        run_on_queue(work)
+
+    def _on_chat_menu(self, context: Dict[str, Any]):
+        dialog_id = context.get("dialog_id")
+        if dialog_id is None:
+            user = context.get("user")
+            dialog_id = getattr(user, "id", None) if user is not None else None
+        self._open_list(dialog_id)
+
+    # ------------------------------------------------------------ messages and the .hb command
+
+    def on_send_message_hook(self, account: int, params: Any) -> HookResult:
+        text = getattr(params, "message", None)
+        if not isinstance(text, str):
+            return HookResult()
+        stripped = text.strip()
+        if stripped != CMD and not stripped.startswith(CMD + " "):
+            self._maybe_auto_start(getattr(params, "peer", 0))
+            return HookResult()
+
+        args = stripped[len(CMD):].split()
+        action = args[0].lower() if args else ""
+        target = args[1] if len(args) > 1 else None
+        peer = getattr(params, "peer", 0)
+        run_on_queue(lambda: self._command(action, target, peer))
+        return HookResult(strategy=HookStrategy.CANCEL)
+
+    def _maybe_auto_start(self, peer: Any):
+        """Cheap check on every sent message: talks to HostBot only for chats with HostBot's bots."""
+        try:
+            peer = int(peer or 0)
+        except (TypeError, ValueError):
+            return
+        if peer <= 0 or not self._key() or not self.get_setting("auto_start", True):
+            return
+        cache, age = self._bots_cache, time.time() - self._cache_at
+        if cache is None or age > CACHE_TTL:
+            self._fetch_async(refresh_ui=False)
+        if cache is not None and all(int(b["id"]) != peer for b in cache):
+            return  # an ordinary chat: no request at all
+        run_on_queue(lambda: self._auto_start(peer))
+
+    def _auto_start(self, peer: int):
+        try:
+            bots = self._bots(timeout=3.0)
+        except HostBotError:
+            return  # not connected: stay quiet so ordinary chats aren't disturbed
+        bot = next((b for b in bots if int(b["id"]) == peer), None)
+        if not bot:
+            return
+        minutes = self._stop_after()
+        if bot.get("running"):
+            # every message pushes the "stop after silence" timer back (only for bots started by a message)
+            if minutes:
+                try:
+                    self._api("POST", f"/keep/{peer}?minutes={minutes}", timeout=3.0)
+                except HostBotError:
+                    pass
+            return
+        blocked = self._blocked(bot)
+        if blocked:
+            self._toast("err", blocked)
+            return
+        try:
+            self._api("POST", f"/start/{peer}" + (f"?stop_after={minutes}" if minutes else ""), timeout=8.0)
+        except HostBotError as e:
+            self._toast("err", str(e))
+            return
+        self._toast("info", tr(f"Запускаю {bot.get('name')} — ответ придёт через пару секунд",
+                               f"Starting {bot.get('name')} — the reply will come in a few seconds"))
+
+    def _command(self, action: str, target: Optional[str], peer: int):
+        try:
+            bots = self._bots()
+        except HostBotError as e:
+            self._toast("err", str(e))
+            return
+
+        def find() -> Optional[Dict[str, Any]]:
+            if target:
+                t = target.lstrip("@").lower()
+                return next((b for b in bots if str(b["id"]) == t or (b.get("username") or "").lower() == t), None)
+            return next((b for b in bots if peer and int(b["id"]) == int(peer)), None)
+
+        if action in ("", "list", "status", "ls"):
+            bot = find() if action == "" else None
+            if bot:
+                run_on_ui_thread(lambda: self._show_bot_dialog(bot))
+            else:
+                run_on_ui_thread(lambda: self._show_list_dialog(bots))
+            return
+
+        bot = find()
+        if not bot:
+            self._toast("err", tr("Не нашёл бота: открой чат с ботом или напиши .hb start @username",
+                                  "Bot not found: open the bot's chat or type .hb start @username"))
+            return
+        if action in ("start", "on", "старт"):
+            blocked = self._blocked(bot)
+            if blocked:
+                self._toast("err", blocked)
+            else:
+                self._do("start", bot)
+        elif action in ("stop", "off", "стоп"):
+            self._do("stop", bot)
+        elif action in ("restart", "рестарт"):
+            self._do("restart", bot)  # HostBot stops, waits and starts it again by itself
+        elif action in ("log", "лог"):
+            self._show_log(bot)
+        else:
+            self._toast("info", tr("Команды", "Commands") + ": .hb, .hb start, .hb stop, .hb restart, .hb log")
+
+    # ------------------------------------------------------------ settings
+
+    def _check_connection(self, view=None):
+        def work():
+            try:
+                bots = self._bots()
+                self._toast("ok", tr(f"HostBot на связи · ботов: {len(bots)}", f"HostBot connected · bots: {len(bots)}"), force=True)
+            except HostBotError as e:
+                self._toast("err", str(e), force=True)
+            run_on_ui_thread(self._refresh_settings)
+
+        run_on_queue(work)
+
+    def _bot_row(self, b: Dict[str, Any]) -> Text:
+        running = bool(b.get("running"))
+        blocked = None if running else self._blocked(b)
+
+        def click(view, bot=b):
+            if blocked:
+                self._toast("err", blocked)
+            else:
+                self._do("toggle", bot, after=self._refresh_settings)
+
+        # one line only: the settings row cuts a second line in half
+        return safe(Text,
+            text=b.get("name") or tr("Бот", "Bot"),
+            subtext=f"@{b.get('username')} · {status_of(b)}",
+            icon="msg_bots",
+            accent=running,
+            on_click=click,
+            on_long_click=lambda view, bot=b: self._show_bot_dialog(bot),
+        )
+
+    def _connection_items(self) -> List[Any]:
+        return [
+            safe(Header, text=tr("Подключение", "Connection")),
+            safe(Input,
+                key="key",
+                text=tr("Ключ из HostBot", "Key from HostBot"),
+                default="",
+                subtext=tr("HostBot → Настройки → «Плагин HostBot» → ключ", "HostBot → Settings → “HostBot plugin” → key"),
+                icon="msg_permissions",
+                on_change=lambda v: self._fetch_async(refresh_ui=True),
+            ),
+            safe(Text, text=tr("Проверить связь", "Check connection"), icon="msg_retry", on_click=self._check_connection),
+        ]
+
+    def create_settings(self) -> List[Any]:
+        """Runs on the UI thread: only cached data here, fresh data comes from _fetch_async."""
+        items: List[Any] = []
+        if not self._key():
+            items += self._connection_items()
+            items.append(safe(Divider, text=tr("Без ключа плагин не видит ботов. Ключ защищает их от других приложений.",
+                                               "Without the key the plugin can't see your bots. The key protects them from other apps.")))
+            return items + self._options_items() + self._about_items()
+
+        if time.time() - self._cache_at > SETTINGS_TTL:
+            self._fetch_async(refresh_ui=True)
+
+        items.append(safe(Header, text=tr("Боты", "Bots")))
+        bots, err = self._bots_cache, self._cache_err
+        if err:
+            items.append(safe(Text, text=tr("Нет связи с HostBot", "Can't reach HostBot"), subtext=err, icon="msg_error", red=True))
+        elif bots is None:
+            items.append(safe(Text, text=tr("Загружаю список…", "Loading the list…"), icon="msg_retry"))
+        elif not bots:
+            items.append(safe(Text, text=tr("В HostBot пока нет ботов", "No bots in HostBot yet"),
+                              subtext=tr("Добавь их в приложении", "Add them in the app"), icon="msg_info"))
+        else:
+            for b in bots:
+                items.append(self._bot_row(b))
+            running = sum(1 for b in bots if b.get("running"))
+            items.append(safe(Divider, text=tr(f"Работает {running} из {len(bots)}. Нажми на бота — включить или выключить, "
+                                               f"долгое нажатие — подробности и лог.",
+                                               f"{running} of {len(bots)} running. Tap a bot to start or stop it, "
+                                               f"long press for details and log.")))
+        items.append(safe(Text, text=tr("Обновить", "Refresh"), icon="msg_retry", on_click=lambda v: self._fetch_async(refresh_ui=True)))
+        items += self._options_items()
+        items += self._connection_items()
+        items.append(safe(Divider, text=tr("Команды в чате: .hb — список ботов; в чате с ботом: .hb start, .hb stop, .hb restart, .hb log",
+                                           "Chat commands: .hb — bot list; in a bot's chat: .hb start, .hb stop, .hb restart, .hb log")))
+        items += self._about_items()
+        return items
+
+    def _options_items(self) -> List[Any]:
+        return [
+            safe(Header, text=tr("Автозапуск", "Autostart")),
+            safe(Switch,
+                key="auto_start",
+                text=tr("Запускать при сообщении", "Start on message"),
+                default=True,
+                subtext=tr("Пишешь боту из HostBot — он сам включается на телефоне", "Message a HostBot bot and it starts on your phone"),
+                icon="msg_bots",
+            ),
+            safe(Selector,
+                key="auto_stop",
+                text=tr("Выключать после тишины", "Stop after silence"),
+                default=2,
+                items=auto_stop_items(),
+                icon="msg_timer",
+            ),
+            safe(Divider, text=tr("Выключаются только боты, запущенные сообщением; таймер работает в приложении HostBot, "
+                                  "даже если Telegram закрыт. Расписание — в HostBot → бот → «Таймер».",
+                                  "Only bots started by a message are stopped; the timer runs in the HostBot app, "
+                                  "even with Telegram closed. Schedules: HostBot → bot → “Timer”.")),
+            safe(Header, text=tr("Уведомления", "Notifications")),
+            safe(Switch,
+                key="toasts",
+                text=tr("Показывать уведомления", "Show notifications"),
+                default=True,
+                subtext=tr("Плашки «запускаю бота», «бот выключен» и ошибки", "“Starting the bot”, “bot stopped” and errors"),
+                icon="msg_notifications",
+            ),
+            safe(Selector,
+                key="toast_place",
+                text=tr("Где показывать", "Position"),
+                default=0,
+                items=toast_places(),
+                icon="msg_pin",
+                on_change=lambda i: self._toast("info", tr("Так будут выглядеть уведомления HostBot", "This is how HostBot notifications look"),
+                                                top=int(i) == 0, force=True),
+            ),
+        ]
