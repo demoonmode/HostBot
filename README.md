@@ -118,3 +118,11 @@ To sign with your own key locally, create `keystore.properties` in the project r
 
 Version 2.4, plugin 1.6.4. The features added since 2.0 are covered by unit tests only partly and have not all
 been checked on a real device.
+
+## License
+
+Copyright (C) 2026 FunDown
+
+HostBot is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 2 of the License, or (at your option) any
+later version. It is distributed without any warranty. See [LICENSE](LICENSE) for the full text.
