@@ -38,6 +38,24 @@ object Termux {
             "if command -v node >/dev/null 2>&1; then echo \"nodejs=ok=$(node --version)\"; else echo 'nodejs=no='; fi\n" +
             "if grep -q '^allow-external-apps *= *true' ~/.termux/termux.properties 2>/dev/null; then echo 'allow-external-apps=ok='; else echo 'allow-external-apps=no='; fi\n"
 
+    /**
+     * Writes the attached files (stdin: "name<TAB>base64") into the bot folder. A file is written only when
+     * it is new or was replaced in the app, so a database or session the bot has changed is not rolled back.
+     */
+    internal const val WRITE_FILES =
+        "mkdir -p \"@S@\"\n" +
+            "while IFS=\$'\\t' read -r n data; do\n" +
+            "  [ -n \"\$n\" ] || continue\n" +
+            "  h=\$(printf '%s' \"\$data\" | sha256sum | cut -c1-64)\n" +
+            "  if [ -e \"@D@/\$n\" ]; then\n" +
+            "    old=\$(cat \"@S@/\$n\" 2>/dev/null)\n" +
+            "    [ \"\$old\" = \"\$h\" ] && continue\n" +
+            // no record yet (bot started by an older HostBot): keep the data the bot already has
+            "    if [ -z \"\$old\" ]; then case \"\$n\" in *.db|*.sqlite|*.sqlite3|*.session) printf '%s' \"\$h\" > \"@S@/\$n\"; continue;; esac; fi\n" +
+            "  fi\n" +
+            "  printf '%s' \"\$data\" | base64 -d > \"@D@/\$n\" && printf '%s' \"\$h\" > \"@S@/\$n\"\n" +
+            "done"
+
     private val random = SecureRandom()
 
     private const val NO_ANSWER_MS = 60_000L
@@ -160,7 +178,7 @@ object Termux {
             "log() { curl -s -m 5 -X POST --data-binary \"\$1\" \"\$HB_URL\" >/dev/null 2>&1 || true; }",
             t("if ! command -v python >/dev/null 2>&1; then echo 'HB_ERR: Python не установлен в Termux — выполни команду настройки из HostBot' >&2; exit 3; fi", "if ! command -v python >/dev/null 2>&1; then echo 'HB_ERR: Python is not installed in Termux — run the setup command from HostBot' >&2; exit 3; fi"),
             "mkdir -p \"$d\"",
-            "while IFS=\$'\\t' read -r n data; do [ -n \"\$n\" ] && printf '%s' \"\$data\" | base64 -d > \"$d/\$n\"; done",
+            WRITE_FILES.replace("@D@", d).replace("@S@", "\$HOME/hostbot/${bot.id}/sent"),
             "echo $wrap | base64 -d > \$HOME/hostbot/wrap.py",
         )
         if (skipped.isNotEmpty()) {
@@ -220,6 +238,39 @@ object Termux {
             "[ \"\$(cat $b/child.pid 2>/dev/null)\" = \"\$C\" ] && rm -f $b/child.pid\n" +
             "exit 0\n"
         exec(ctx.applicationContext, script, null, id, "stop")
+    }
+
+    // ------------------------------------------------------------------ bot folder
+
+    const val LIST_LIMIT = 300
+    const val VIEW_LIMIT = 40_000
+
+    fun browseFile(ctx: Context) = File(ctx.filesDir, "termux_browse.txt")
+
+    private fun botPath(id: Long, path: String) = "\"\$HOME/hostbot/$id/code\"/" + sh(path)
+
+    /** Lines "D|F <TAB> size <TAB> base64(name)", folders first. */
+    internal fun listScript(id: Long, path: String, nonce: String) =
+        "echo HB_OK $nonce\n" +
+            "cd ${botPath(id, path)} 2>/dev/null || exit 0\n" +
+            "shopt -s nullglob dotglob\n" +
+            "c=0\n" +
+            "for f in */ *; do\n" +
+            "  case \"\$f\" in */) k=D; f=\"\${f%/}\";; *) [ -d \"\$f\" ] && continue; k=F;; esac\n" +
+            "  c=\$((c+1)); [ \$c -gt $LIST_LIMIT ] && { echo MORE; break; }\n" +
+            "  s=0; [ \$k = F ] && s=\$(stat -c %s -- \"\$f\" 2>/dev/null)\n" +
+            "  printf '%s\\t%s\\t%s\\n' \$k \"\${s:-0}\" \"\$(printf '%s' \"\$f\" | base64 | tr -d '\\n')\"\n" +
+            "done\n" +
+            "exit 0\n"
+
+    internal fun viewScript(id: Long, path: String, nonce: String) =
+        "echo HB_OK $nonce\n" +
+            "head -c $VIEW_LIMIT -- ${botPath(id, path)} | base64 | tr -d '\\n'\n"
+
+    fun browse(ctx: Context, id: Long, path: String, nonce: String, view: Boolean): Boolean {
+        browseFile(ctx).delete()
+        val script = if (view) viewScript(id, path, nonce) else listScript(id, path, nonce)
+        return exec(ctx.applicationContext, script, null, id, "browse")
     }
 
     // ------------------------------------------------------------------ check

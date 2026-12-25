@@ -233,6 +233,10 @@ class BotActivity : Activity() {
         })
         btns.addView(secondaryButton(t("Добавить файлы", "Add files"), R.drawable.ic_add) { pick(REQ_FILES, true) }, lp(top = dp(8)))
         box.addView(btns, lp(top = dp(if (files.isEmpty()) 0 else 14)))
+        val tg = Group(this)
+        tg.add(row(R.drawable.ic_folder, t("Папка бота в Termux", "Bot folder in Termux"),
+            t("Базы данных, сессии и всё, что создал бот", "Databases, sessions and everything the bot created"), trailing = chevron()) { botFolderSheet(botId) })
+        box.addView(tg.view, lp(top = dp(14)))
         box.addView(text(t("Рядом с главным файлом можно положить модули, config, .env, requirements.txt и базу данных. ", "Next to the main file you can put modules, config, .env, requirements.txt and a database. ") +
             t("Файлы больше 300 КБ в Termux не переносятся.", "Files over 300 KB are not copied to Termux."), 13f, C.TEXT3), lp(top = dp(12)))
         return box

@@ -18,6 +18,8 @@ HostBot is not a hosting service: the bot runs only while the phone is on and ha
 ## Features
 
 - **One-button start and stop** for several bots, with live status.
+- **Bot folder browser**: see the files and folders the bot works with in Termux (databases, sessions, anything it
+  created) and preview text files.
 - **Log viewer** with the bot's output and errors.
 - **Input for `input()`**: type into the Log tab and the text goes to the running bot, so you can sign in to a
   Telethon or Pyrogram userbot. The eye button hides what you type (for a 2FA password).
@@ -120,7 +122,7 @@ To sign with your own key locally, create `keystore.properties` in the project r
 
 ## Status
 
-Version 2.4, plugin 1.6.4. The features added since 2.0 are covered by unit tests only partly and have not all
+Version 2.5, plugin 1.6.4. The features added since 2.0 are covered by unit tests only partly and have not all
 been checked on a real device.
 
 ## License

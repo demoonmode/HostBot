@@ -54,6 +54,7 @@ class TermuxResultReceiver : BroadcastReceiver() {
         val failed = errmsg.isNotBlank() || (exit != 0 && exit != -1 && label == "bot")
         when (label) {
             "check" -> Termux.checkFile(ctx).writeText(if (errmsg.isNotBlank()) "ERR:" + Termux.explain(errmsg, stderr) else stdout)
+            "browse" -> Termux.browseFile(ctx).writeText(if (errmsg.isNotBlank()) "ERR:" + Termux.explain(errmsg, stderr) else stdout)
             "analyze" -> Analyzer.resultFile(ctx).writeText(if (errmsg.isNotBlank()) "ERR:" + Termux.explain(errmsg, stderr) else stdout)
             "bot" -> if (failed && id != 0L) Store.appendLog(id, "[HostBot] ✗ Termux: ${Termux.explain(errmsg, stderr)}\n")
             "stop" -> if (errmsg.contains("allow-external-apps") && id != 0L)

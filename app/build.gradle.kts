@@ -13,8 +13,8 @@ android {
         applicationId = "app.hostbot"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "2.4"
+        versionCode = 25
+        versionName = "2.5"
     }
 
     // Release signing key is NOT stored in the repo.

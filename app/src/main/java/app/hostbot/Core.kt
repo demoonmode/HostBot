@@ -15,7 +15,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.SecureRandom
 
-const val APP_VERSION = "2.4"
+const val APP_VERSION = "2.5"
 const val CHANNEL_URL = "https://t.me/fundown"
 const val AUTHOR = "FunDown"
 
