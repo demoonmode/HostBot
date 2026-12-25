@@ -122,7 +122,7 @@ To sign with your own key locally, create `keystore.properties` in the project r
 
 ## Status
 
-Version 2.5, plugin 1.6.4. The features added since 2.0 are covered by unit tests only partly and have not all
+Version 2.5, plugin 1.6.5. The features added since 2.0 are covered by unit tests only partly and have not all
 been checked on a real device.
 
 ## License

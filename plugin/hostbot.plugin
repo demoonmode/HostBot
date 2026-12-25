@@ -39,10 +39,12 @@ __description__ = (
     "2. In HostBot open Settings → “HostBot plugin” and copy the key.\n"
     "3. Paste the key into the settings of this plugin.\n\n"
     "**Commands in the bot's chat:** `.hb` for status, `.hb start`, `.hb stop`, `.hb restart`, `.hb log`\n\n"
+    "**Open source** (GPL-3.0). Code and the ready HostBot app (APK): "
+    "github.com/demoonmode/HostBot\n\n"
     "Support: t.me/fundown?direct"
 )
 __author__ = "@FunDown"
-__version__ = "1.6.4"
+__version__ = "1.6.5"
 __icon__ = "FunDown/1"
 __min_version__ = "13.1.1"
 __category__ = ["tools", "integrations"]
@@ -50,6 +52,8 @@ __category__ = ["tools", "integrations"]
 BASE = "http://127.0.0.1:47321/api"
 CMD = ".hb"
 CHANNEL_URL = "https://t.me/fundown"
+REPO_URL = "https://github.com/demoonmode/HostBot"
+APK_URL = REPO_URL + "/releases/latest"
 
 AUTO_STOP_MINUTES = [0, 1, 5, 15, 60]
 CACHE_TTL = 60.0        # bot list used for "start on message" is refreshed at most once a minute
@@ -338,20 +342,29 @@ class HostBotPlugin(BasePlugin):
         run_on_queue(work)
 
     def _open_channel(self, view=None):
-        """Opens the FunDown channel right in Telegram."""
+        self._open_url(CHANNEL_URL)
+
+    def _open_apk(self, view=None):
+        self._open_url(APK_URL)
+
+    def _open_repo(self, view=None):
+        self._open_url(REPO_URL)
+
+    def _open_url(self, url: str):
+        """Opens a link from Telegram."""
         def ui():
             try:
                 from org.telegram.messenger.browser import Browser
-                Browser.openUrl(self._activity(), CHANNEL_URL)
+                Browser.openUrl(self._activity(), url)
                 return
             except Exception:
                 pass
             try:
                 from android.content import Intent
                 from android.net import Uri
-                self._activity().startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CHANNEL_URL)))
+                self._activity().startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             except Exception:
-                copy_to_clipboard(CHANNEL_URL)
+                copy_to_clipboard(url)
 
         run_on_ui_thread(ui)
 
@@ -361,6 +374,12 @@ class HostBotPlugin(BasePlugin):
             safe(Text, text=tr("Канал FunDown", "FunDown channel"),
                  subtext=tr("t.me/fundown — новости и обновления HostBot", "t.me/fundown — HostBot news and updates"),
                  icon="msg_channel", accent=True, on_click=self._open_channel),
+            safe(Text, text=tr("Скачать приложение HostBot", "Download the HostBot app"),
+                 subtext=tr("Готовый APK на GitHub", "Ready APK on GitHub"),
+                 icon="msg_download", accent=True, on_click=self._open_apk),
+            safe(Text, text=tr("Исходный код", "Source code"),
+                 subtext=tr("Открытый код, GPL-3.0", "Open source, GPL-3.0"),
+                 icon="msg_link", on_click=self._open_repo),
             safe(Divider, text=f"HostBot {__version__} by FunDown"),
         ]
 
