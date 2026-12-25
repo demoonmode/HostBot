@@ -66,7 +66,7 @@ class SettingsActivity : Activity() {
         page.addView(sectionTitle(t("УПРАВЛЕНИЕ ИЗ TELEGRAM", "CONTROL FROM TELEGRAM")))
         val rg = Group(this)
         val on = Prefs.remoteEnabled(this)
-        rg.add(row(R.drawable.ic_server, t("Плагин HostBot", "HostBot plugin"), t("Для exteraGram и AyuGram: включать и выключать ботов прямо из чата", "For exteraGram and AyuGram: turn bots on and off right from the chat"),
+        rg.add(row(R.drawable.ic_server, t("Плагин HostBot", "HostBot plugin"), t("Для exteraGram: включать и выключать ботов прямо из чата", "For exteraGram: turn bots on and off right from the chat"),
             trailing = switchView(on) {
                 Prefs.setRemoteEnabled(this, it)
                 ControlService.sync(this)

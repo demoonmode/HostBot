@@ -2,7 +2,7 @@
 HostBot — remote for the HostBot app.
 
 Lists the bots running in Termux on the phone and starts/stops them right from
-exteraGram and AyuGram. The plugin talks to the app only via 127.0.0.1 and only
+exteraGram. The plugin talks to the app only via 127.0.0.1 and only
 with the key. Language follows Telegram (Russian or English).
 
 Nothing runs in the background here: the list is fetched off the UI thread and cached,

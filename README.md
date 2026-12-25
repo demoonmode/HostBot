@@ -4,7 +4,7 @@
 
 HostBot is a remote control for bots that live in [Termux](https://termux.dev). You add a bot, attach its
 `.py` files and press the power button. HostBot starts and stops it, shows its log, and can run it on a timer
-or a weekly schedule. An optional [exteraGram / AyuGram](#telegram-plugin) plugin does the same from inside Telegram.
+or a weekly schedule. An optional [exteraGram](#telegram-plugin) plugin does the same from inside Telegram.
 
 By **FunDown** · channel: https://t.me/fundown
 
@@ -68,7 +68,7 @@ restrictions for it.
 
 **The plugin is optional.** HostBot works fully without it; it is only a convenience for controlling bots from Telegram.
 
-`plugin/hostbot.plugin` is a remote for exteraGram and AyuGram (13.1.1 or newer).
+`plugin/hostbot.plugin` is a remote that works only in exteraGram (13.1.1 or newer).
 
 1. In HostBot open **Settings → HostBot plugin** and copy the key.
 2. Install the plugin and paste the key into its settings.
@@ -95,7 +95,7 @@ A bot you add runs with all of Termux's permissions, so only add code you trust.
 | --- | --- |
 | `app/` | Android app (Kotlin, views built in code) |
 | `app/src/main/assets/wrap.py` | Wrapper that runs inside Termux |
-| `plugin/hostbot.plugin` | exteraGram / AyuGram plugin (Python) |
+| `plugin/hostbot.plugin` | exteraGram plugin (Python) |
 | `app/src/test/` | Unit tests and screen renders (JUnit, Robolectric) |
 | `icon_cat.py` | Generator for the cat icon |
 | `example_bot.py` | Sample bot |
