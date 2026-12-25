@@ -51,6 +51,8 @@ files survive restarts.
 
 ## Getting started
 
+**[Step-by-step guide with screenshots](docs/GUIDE.md)**
+
 Requirements: Android 8.0 or newer, and Termux from **F-Droid or GitHub** (the Google Play build is not supported).
 
 1. Install Termux, paste the setup command shown by HostBot, and allow HostBot to run commands in Termux.
