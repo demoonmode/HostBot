@@ -66,6 +66,8 @@ restrictions for it.
 
 ## Telegram plugin
 
+**The plugin is optional.** HostBot works fully without it; it is only a convenience for controlling bots from Telegram.
+
 `plugin/hostbot.plugin` is a remote for exteraGram and AyuGram (13.1.1 or newer).
 
 1. In HostBot open **Settings → HostBot plugin** and copy the key.
