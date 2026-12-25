@@ -16,6 +16,8 @@ jobs:
           java-version: "17"
 
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       # Optional: sign with the real key if the secrets are set
       - name: Restore signing key
